@@ -25,10 +25,12 @@
 #include <QTimer>
 #include <QUrl>
 #include <QWidget>
+#include <QtGlobal>
 #include <algorithm>
 #include <functional>
 #include <map>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "common/llm/defaults.h"
@@ -133,7 +135,11 @@ QNetworkReply* StartOpenAiModelsRequest(QNetworkAccessManager* nam, const std::s
   }
   const std::string url_str = vinput::url::JoinPath(base_url, vinput::llm::kOpenAiModelsPath);
   QNetworkRequest req{QUrl(QString::fromStdString(url_str))};
+#if QT_VERSION >= QT_VERSION_CHECK(5, 15, 0)
   req.setAttribute(QNetworkRequest::Http2AllowedAttribute, false);
+#else
+  req.setAttribute(QNetworkRequest::HTTP2AllowedAttribute, false);
+#endif
   const std::string resolved_key = vinput::interpolate::InterpolateEnv(api_key);
   if (!resolved_key.empty()) {
     const QByteArray bearer =
@@ -182,8 +188,9 @@ bool ProcessAndSaveProviderModels(const QByteArray& payload, const std::string& 
 
 QStringList NonEmptyLines(const QString& text) {
   QStringList lines;
-  for (const QString& line : text.split('\n')) {
-    const QString trimmed = line.trimmed();
+  const std::string utf8 = text.toStdString();
+  for (const std::string_view raw_line : vinput::str::SplitLines(utf8)) {
+    const QString trimmed = QString::fromStdString(std::string(raw_line)).trimmed();
     if (!trimmed.isEmpty()) {
       lines.push_back(trimmed);
     }
@@ -574,7 +581,8 @@ void SetupProviderModelCombos(QComboBox* comboProvider, QComboBox* comboModel,
   auto onActivated = [comboModel, comboProvider, spinContextLines, providers]() {
     ApplyProviderSelectionState(comboProvider, comboModel, spinContextLines, providers);
   };
-  QObject::connect(comboProvider, &QComboBox::activated, comboProvider, onActivated);
+  QObject::connect(comboProvider, qOverload<int>(&QComboBox::activated), comboProvider,
+                   onActivated);
 
   if (!currentProvider.isEmpty()) {
     const int idx = FindMatchingProviderIndex(comboProvider, currentProvider, currentModel);

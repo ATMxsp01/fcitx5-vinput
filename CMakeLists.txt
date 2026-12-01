@@ -25,7 +25,18 @@ endif ()
 include(GNUInstallDirs)
 
 option(VINPUT_ENABLE_LOCAL_ASR "Build with sherpa-onnx local ASR support" ON)
-option(VINPUT_BUILD_GUI "Build the Qt6 configuration GUI" ON)
+option(VINPUT_BUILD_GUI "Build the Qt5/Qt6 configuration GUI" ON)
+set(VINPUT_QT_MAJOR
+    "auto"
+    CACHE STRING "Qt major version for GUI and Qt tests: auto, 6, or 5"
+)
+set_property(CACHE VINPUT_QT_MAJOR PROPERTY STRINGS auto 6 5)
+if (NOT VINPUT_QT_MAJOR STREQUAL "auto"
+    AND NOT VINPUT_QT_MAJOR STREQUAL "6"
+    AND NOT VINPUT_QT_MAJOR STREQUAL "5"
+)
+  message(FATAL_ERROR "VINPUT_QT_MAJOR must be one of 'auto', '6', or '5'")
+endif ()
 option(VINPUT_ENABLE_WERROR "Treat compiler warnings as errors" OFF)
 
 find_package(Fcitx5Core REQUIRED)
@@ -35,7 +46,10 @@ include("${FCITX_INSTALL_CMAKECONFIG_DIR}/Fcitx5Utils/Fcitx5CompilerSettings.cma
 # Compiler behavior, C++20 enforcement, diagnostics, and LTO
 include(cmake/CompilerSettings.cmake)
 
-# System dependencies (PkgConfig, Threads, Gettext, LibArchive, CURL, SDBUS, PULSEAUDIO)
+# Define BUILD_TESTING before dependency discovery so optional Qt test deps can check it
+include(CTest)
+
+# System dependencies (PkgConfig, Threads, Gettext, LibArchive, CURL, SDBUS, PULSEAUDIO, Qt)
 include(cmake/Dependencies.cmake)
 
 # 3rdparty vendored header-only libraries (SYSTEM INTERFACE)
@@ -86,7 +100,6 @@ if (VINPUT_BUILD_GUI)
 endif ()
 add_subdirectory(po)
 
-include(CTest)
 if (BUILD_TESTING AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/CMakeLists.txt")
   add_subdirectory(tests)
 endif ()

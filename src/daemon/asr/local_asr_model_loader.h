@@ -1,10 +1,18 @@
 #pragma once
 
+#include <span>
+#include <string>
+#include <string_view>
+
 #include "common/asr/model_manager.h"
 #include "common/config/core_config_types.h"
 #include "common/utils/expected.h"
 
 #include "daemon/asr/asr_config.h"
+
+namespace vinput::notify {
+class NotificationBridge;
+} // namespace vinput::notify
 
 namespace vinput::daemon::asr {
 
@@ -20,5 +28,9 @@ struct LocalAsrModelContext {
 // the parsed context on success or a diagnostic on failure.
 [[nodiscard]] vinput::Expected<LocalAsrModelContext>
 LoadLocalAsrModelContext(const CoreConfig& config, const LocalAsrProvider& provider);
+
+// Logs non-fatal local ASR warnings and forwards them to NotificationBridge when available.
+void NotifyLocalAsrWarnings(std::string_view provider_id, std::span<const std::string> warnings,
+                            vinput::notify::NotificationBridge* notification_bridge);
 
 } // namespace vinput::daemon::asr

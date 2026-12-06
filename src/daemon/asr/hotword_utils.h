@@ -4,17 +4,20 @@
 #include <string_view>
 #include <vector>
 
+#include "common/utils/expected.h"
+
 struct ModelInfo;
-namespace vinput::notify {
-class NotificationBridge;
-} // namespace vinput::notify
 
 namespace vinput::daemon::asr {
 
 struct TransducerHotwordOptions {
   std::string_view modeling_unit;
   std::string bpe_vocab_path;
-  std::vector<std::string>* warnings = nullptr;
+};
+
+struct TransducerHotwordsResult {
+  std::string hotwords;
+  std::vector<std::string> warnings;
 };
 
 bool IsTransducerHotwordFamily(std::string_view family);
@@ -25,18 +28,16 @@ bool IsPromptHotwordFamily(std::string_view family);
 // it is normalized to sherpa-onnx's internal "word :3.5" syntax.
 bool LoadTransducerHotwords(const std::string& path, std::string* hotwords, std::string* error);
 
-// Same as above, additionally adapting CJK words for modeling_unit="bpe" models
-// whose BPE vocabulary lacks bare/multi-character CJK pieces, and collecting
-// non-fatal warnings when tokens still cannot be encoded without <unk>.
-bool LoadTransducerHotwords(const std::string& path, const TransducerHotwordOptions& options,
-                            std::string* hotwords, std::string* error);
+// Loads transducer hotwords with explicit modeling_unit/bpe_vocab adaptation.
+// Under modeling_unit="bpe", connected CJK words that cannot be segmented
+// without <unk> are split at ideograph boundaries; any remaining unencodable
+// tokens are returned as non-fatal warnings.
+[[nodiscard]] vinput::Expected<TransducerHotwordsResult>
+LoadTransducerHotwords(const std::string& path, const TransducerHotwordOptions& options);
 
-// Loads transducer hotwords using `info`'s modeling_unit and bpe_vocab, forwarding
-// any non-fatal BPE encoding warnings to logs and `notification_bridge`.
-bool LoadTransducerHotwordsForModel(const ModelInfo& info, const std::string& path,
-                                    std::string_view source_id,
-                                    vinput::notify::NotificationBridge* notification_bridge,
-                                    std::string* hotwords, std::string* error);
+// Convenience wrapper extracting modeling_unit and bpe_vocab from `info`.
+[[nodiscard]] vinput::Expected<TransducerHotwordsResult>
+LoadTransducerHotwordsForModel(const ModelInfo& info, const std::string& path);
 
 // Loads one entry per line and serializes it as the comma-separated format used
 // by FunASR Nano and Qwen3-ASR. A trailing per-entry score ("word:3.5") is

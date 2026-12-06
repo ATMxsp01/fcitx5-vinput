@@ -277,6 +277,7 @@ struct StreamingRecognizerConfigContext {
   std::string hotwords_buf;
   std::string selected_hotwords_file;
   std::string normalized_transducer_hotwords;
+  std::vector<std::string> hotword_warnings;
   std::string p_provider;
   std::string p_decoding_method;
   bool use_hotwords_buf = false;
@@ -361,9 +362,22 @@ void ConfigureCommonSettings(const ModelInfo& info, const AsrConfig& asr_config,
   }
 }
 
+bool LoadStreamingHotwordsFile(const ModelInfo& info, StreamingRecognizerConfigContext& ctx,
+                               bool& hotwords_active, std::string* error) {
+  auto loaded = LoadTransducerHotwordsForModel(info, ctx.selected_hotwords_file);
+  if (!loaded) {
+    if (error != nullptr) {
+      *error = std::move(loaded).error();
+    }
+    return false;
+  }
+  ctx.normalized_transducer_hotwords = std::move(loaded->hotwords);
+  ctx.hotword_warnings = std::move(loaded->warnings);
+  hotwords_active = !ctx.normalized_transducer_hotwords.empty();
+  return true;
+}
+
 bool ResolveHotwordsBuffer(const ModelInfo& info, const AsrConfig& asr_config,
-                           std::string_view provider_id,
-                           vinput::notify::NotificationBridge* notification_bridge,
                            StreamingRecognizerConfigContext& ctx, std::string* error) {
   const bool provider_hotwords_configured =
       info.supports_hotwords && !asr_config.hotwords_file.empty();
@@ -384,12 +398,9 @@ bool ResolveHotwordsBuffer(const ModelInfo& info, const AsrConfig& asr_config,
       !asr_config.hotwords_file.empty() ? asr_config.hotwords_file : ctx.f_hotwords_file;
   bool hotwords_active = false;
   if (!ctx.selected_hotwords_file.empty()) {
-    if (!LoadTransducerHotwordsForModel(info, ctx.selected_hotwords_file, provider_id,
-                                        notification_bridge, &ctx.normalized_transducer_hotwords,
-                                        error)) {
+    if (!LoadStreamingHotwordsFile(info, ctx, hotwords_active, error)) {
       return false;
     }
-    hotwords_active = !ctx.normalized_transducer_hotwords.empty();
   } else if (!ctx.hotwords_buf.empty()) {
     ctx.use_hotwords_buf = true;
     hotwords_active = true;
@@ -417,11 +428,9 @@ void ApplyHotwordsConfig(const StreamingRecognizerConfigContext& ctx,
 }
 
 bool ConfigureHotwords(const ModelInfo& info, const AsrConfig& asr_config,
-                       std::string_view provider_id,
-                       vinput::notify::NotificationBridge* notification_bridge,
                        StreamingRecognizerConfigContext& ctx,
                        SherpaOnnxOnlineRecognizerConfig& config, std::string* error) {
-  if (!ResolveHotwordsBuffer(info, asr_config, provider_id, notification_bridge, ctx, error)) {
+  if (!ResolveHotwordsBuffer(info, asr_config, ctx, error)) {
     return false;
   }
   ApplyHotwordsConfig(ctx, config);
@@ -530,8 +539,7 @@ private:
     SherpaOnnxOnlineRecognizerConfig config = {};
     ConfigureCommonSettings(model_info_, asr_config_, ctx, config);
 
-    if (!ConfigureHotwords(model_info_, asr_config_, provider_id_, notification_bridge_, ctx,
-                           config, error)) {
+    if (!ConfigureHotwords(model_info_, asr_config_, ctx, config, error)) {
       return false;
     }
 
@@ -548,6 +556,7 @@ private:
     }
 
     recognizer_ = std::move(recognizer);
+    NotifyLocalAsrWarnings(provider_id_, ctx.hotword_warnings, notification_bridge_);
 
     VLOG_INFO(
         "sherpa-onnx streaming ASR initialized successfully (family: {}, lang: {}, threads: {})",

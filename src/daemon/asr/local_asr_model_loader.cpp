@@ -1,14 +1,18 @@
 #include "daemon/asr/local_asr_model_loader.h"
 
 #include <fmt/printf.h>
+#include <span>
 #include <string>
+#include <string_view>
 #include <utility>
 
 #include "common/asr/model_manager.h"
 #include "common/config/core_config_types.h"
 #include "common/config/core_config_view.h"
 #include "common/i18n.h"
+#include "common/notify/notification_bridge.h"
 #include "common/registry/registry_i18n.h"
+#include "common/utils/debug_log.h"
 #include "common/utils/expected.h"
 
 namespace vinput::daemon::asr {
@@ -42,6 +46,21 @@ vinput::Expected<LocalAsrModelContext> LoadLocalAsrModelContext(const CoreConfig
   context.asr_config.hotwords_file = provider.hotwordsFile;
   context.info = std::move(*model_info);
   return context;
+}
+
+void NotifyLocalAsrWarnings(std::string_view provider_id, std::span<const std::string> warnings,
+                            vinput::notify::NotificationBridge* notification_bridge) {
+  if (warnings.empty()) {
+    return;
+  }
+  const std::string title =
+      provider_id.empty() ? std::string{} : vinput::registry::LoadCachedTitle(provider_id);
+  for (const std::string& warning : warnings) {
+    VLOG_WARN("{}", warning);
+    if (notification_bridge != nullptr) {
+      notification_bridge->DeliverLine(provider_id, warning, title);
+    }
+  }
 }
 
 } // namespace vinput::daemon::asr

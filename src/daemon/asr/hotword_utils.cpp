@@ -20,9 +20,7 @@
 #include "common/asr/bpe_vocab_exporter.h"
 #include "common/asr/model_manager.h"
 #include "common/i18n.h"
-#include "common/notify/notification_bridge.h"
-#include "common/registry/registry_i18n.h"
-#include "common/utils/debug_log.h"
+#include "common/utils/expected.h"
 #include "common/utils/file_utils.h"
 #include "common/utils/string_utils.h"
 
@@ -486,8 +484,8 @@ std::vector<std::string_view> SplitWhitespaceTokens(std::string_view text) {
 std::vector<std::string_view> SplitWordAtIdeographs(std::string_view word) {
   std::vector<std::string_view> parts;
   std::size_t offset = 0;
-  std::size_t ascii_start = 0;
-  bool in_ascii_run = false;
+  std::size_t non_ideograph_start = 0;
+  bool in_non_ideograph_run = false;
 
   while (offset < word.size()) {
     std::size_t bytes = 0;
@@ -498,19 +496,19 @@ std::vector<std::string_view> SplitWordAtIdeographs(std::string_view word) {
       return parts;
     }
     if (IsIdeographCodepoint(cp)) {
-      if (in_ascii_run) {
-        parts.push_back(word.substr(ascii_start, offset - ascii_start));
-        in_ascii_run = false;
+      if (in_non_ideograph_run) {
+        parts.push_back(word.substr(non_ideograph_start, offset - non_ideograph_start));
+        in_non_ideograph_run = false;
       }
       parts.push_back(word.substr(offset, bytes));
-    } else if (!in_ascii_run) {
-      ascii_start = offset;
-      in_ascii_run = true;
+    } else if (!in_non_ideograph_run) {
+      non_ideograph_start = offset;
+      in_non_ideograph_run = true;
     }
     offset += bytes;
   }
-  if (in_ascii_run) {
-    parts.push_back(word.substr(ascii_start, word.size() - ascii_start));
+  if (in_non_ideograph_run) {
+    parts.push_back(word.substr(non_ideograph_start, word.size() - non_ideograph_start));
   }
   return parts;
 }
@@ -592,64 +590,52 @@ bool IsPromptHotwordFamily(std::string_view family) {
 }
 
 bool LoadTransducerHotwords(const std::string& path, std::string* hotwords, std::string* error) {
-  return LoadTransducerHotwords(path, TransducerHotwordOptions{}, hotwords, error);
+  auto result = LoadTransducerHotwords(path, TransducerHotwordOptions{});
+  if (!result) {
+    return SetError(error, std::move(result).error());
+  }
+  if (hotwords != nullptr) {
+    *hotwords = std::move(result->hotwords);
+  }
+  if (error != nullptr) {
+    error->clear();
+  }
+  return true;
 }
 
-bool LoadTransducerHotwords(const std::string& path, const TransducerHotwordOptions& options,
-                            std::string* hotwords, std::string* error) {
-  if (options.warnings != nullptr) {
-    options.warnings->clear();
-  }
-
+vinput::Expected<TransducerHotwordsResult>
+LoadTransducerHotwords(const std::string& path, const TransducerHotwordOptions& options) {
   std::vector<HotwordEntry> entries;
-  if (!LoadHotwordEntries(path, &entries, error)) {
-    return false;
+  std::string error;
+  if (!LoadHotwordEntries(path, &entries, &error)) {
+    return vinput::UnexpectedError(std::move(error));
   }
 
+  TransducerHotwordsResult result;
   if (!entries.empty() && options.modeling_unit == "bpe") {
     if (options.bpe_vocab_path.empty()) {
-      return SetError(error, "modeling_unit 'bpe' requires model.bpe_vocab");
+      return vinput::UnexpectedError("modeling_unit 'bpe' requires model.bpe_vocab");
     }
     auto vocab_res = vinput::asr::LoadBpeVocabIndex(options.bpe_vocab_path);
     if (!vocab_res) {
-      return SetError(error, vocab_res.error());
+      return vinput::UnexpectedError(vocab_res.error());
     }
     for (auto& entry : entries) {
-      entry.text = AdaptHotwordTextForBpe(entry.text, *vocab_res, options.warnings);
+      entry.text = AdaptHotwordTextForBpe(entry.text, *vocab_res, &result.warnings);
     }
   }
 
-  SerializeTransducerHotwords(entries, hotwords);
-  return true;
+  SerializeTransducerHotwords(entries, &result.hotwords);
+  return result;
 }
 
-bool LoadTransducerHotwordsForModel(const ModelInfo& info, const std::string& path,
-                                    std::string_view source_id,
-                                    vinput::notify::NotificationBridge* notification_bridge,
-                                    std::string* hotwords, std::string* error) {
-  const std::string modeling_unit = JsonString(info.model_config, "modeling_unit");
-  const std::string bpe_vocab = info.File("bpe_vocab");
-  std::vector<std::string> warnings;
-
-  if (!LoadTransducerHotwords(path,
-                              TransducerHotwordOptions{.modeling_unit = modeling_unit,
-                                                       .bpe_vocab_path = bpe_vocab,
-                                                       .warnings = &warnings},
-                              hotwords, error)) {
-    return false;
-  }
-
-  if (!warnings.empty()) {
-    const std::string title =
-        source_id.empty() ? std::string{} : vinput::registry::LoadCachedTitle(source_id);
-    for (const std::string& warning : warnings) {
-      VLOG_WARN("{}", warning);
-      if (notification_bridge != nullptr) {
-        notification_bridge->DeliverLine(source_id, warning, title);
-      }
-    }
-  }
-  return true;
+vinput::Expected<TransducerHotwordsResult> LoadTransducerHotwordsForModel(const ModelInfo& info,
+                                                                          const std::string& path) {
+  return LoadTransducerHotwords(path,
+                                TransducerHotwordOptions{
+                                    .modeling_unit = JsonString(info.model_config, "modeling_unit"),
+                                    .bpe_vocab_path = info.File("bpe_vocab"),
+                                });
 }
 
 bool LoadPromptHotwordsCsv(const std::string& path, std::string* hotwords, std::string* error) {

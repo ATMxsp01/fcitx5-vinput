@@ -197,13 +197,9 @@ bool ConfigureTransducerHotwords(const ModelInfo& info, std::string_view configu
   }
   ctx.normalized_transducer_hotwords = std::move(loaded->hotwords);
   ctx.hotword_warnings = std::move(loaded->warnings);
-  if (ctx.normalized_transducer_hotwords.empty()) {
-    return true;
+  if (!ctx.normalized_transducer_hotwords.empty()) {
+    config.decoding_method = "modified_beam_search";
   }
-  if (!ValidateTransducerHotwordAssets(info, error)) {
-    return false;
-  }
-  config.decoding_method = "modified_beam_search";
   return true;
 }
 

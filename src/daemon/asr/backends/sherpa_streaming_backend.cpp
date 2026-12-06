@@ -362,21 +362,6 @@ void ConfigureCommonSettings(const ModelInfo& info, const AsrConfig& asr_config,
   }
 }
 
-bool LoadStreamingHotwordsFile(const ModelInfo& info, StreamingRecognizerConfigContext& ctx,
-                               bool& hotwords_active, std::string* error) {
-  auto loaded = LoadTransducerHotwordsForModel(info, ctx.selected_hotwords_file);
-  if (!loaded) {
-    if (error != nullptr) {
-      *error = std::move(loaded).error();
-    }
-    return false;
-  }
-  ctx.normalized_transducer_hotwords = std::move(loaded->hotwords);
-  ctx.hotword_warnings = std::move(loaded->warnings);
-  hotwords_active = !ctx.normalized_transducer_hotwords.empty();
-  return true;
-}
-
 bool ResolveHotwordsBuffer(const ModelInfo& info, const AsrConfig& asr_config,
                            StreamingRecognizerConfigContext& ctx, std::string* error) {
   const bool provider_hotwords_configured =
@@ -396,18 +381,21 @@ bool ResolveHotwordsBuffer(const ModelInfo& info, const AsrConfig& asr_config,
 
   ctx.selected_hotwords_file =
       !asr_config.hotwords_file.empty() ? asr_config.hotwords_file : ctx.f_hotwords_file;
-  bool hotwords_active = false;
   if (!ctx.selected_hotwords_file.empty()) {
-    if (!LoadStreamingHotwordsFile(info, ctx, hotwords_active, error)) {
+    auto loaded = LoadTransducerHotwordsForModel(info, ctx.selected_hotwords_file);
+    if (!loaded) {
+      if (error != nullptr) {
+        *error = std::move(loaded).error();
+      }
       return false;
     }
-  } else if (!ctx.hotwords_buf.empty()) {
-    ctx.use_hotwords_buf = true;
-    hotwords_active = true;
+    ctx.normalized_transducer_hotwords = std::move(loaded->hotwords);
+    ctx.hotword_warnings = std::move(loaded->warnings);
+    return true;
   }
-
-  if (hotwords_active && !ValidateTransducerHotwordAssets(info, error)) {
-    return false;
+  if (!ctx.hotwords_buf.empty()) {
+    ctx.use_hotwords_buf = true;
+    return ValidateTransducerHotwordAssets(info, error);
   }
   return true;
 }

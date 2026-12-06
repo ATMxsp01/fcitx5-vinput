@@ -590,21 +590,16 @@ bool IsPromptHotwordFamily(std::string_view family) {
 }
 
 bool LoadTransducerHotwords(const std::string& path, std::string* hotwords, std::string* error) {
-  auto result = LoadTransducerHotwords(path, TransducerHotwordOptions{});
-  if (!result) {
-    return SetError(error, std::move(result).error());
+  std::vector<HotwordEntry> entries;
+  if (!LoadHotwordEntries(path, &entries, error)) {
+    return false;
   }
-  if (hotwords != nullptr) {
-    *hotwords = std::move(result->hotwords);
-  }
-  if (error != nullptr) {
-    error->clear();
-  }
+  SerializeTransducerHotwords(entries, hotwords);
   return true;
 }
 
-vinput::Expected<TransducerHotwordsResult>
-LoadTransducerHotwords(const std::string& path, const TransducerHotwordOptions& options) {
+vinput::Expected<TransducerHotwordsResult> LoadTransducerHotwordsForModel(const ModelInfo& info,
+                                                                          const std::string& path) {
   std::vector<HotwordEntry> entries;
   std::string error;
   if (!LoadHotwordEntries(path, &entries, &error)) {
@@ -612,30 +607,29 @@ LoadTransducerHotwords(const std::string& path, const TransducerHotwordOptions& 
   }
 
   TransducerHotwordsResult result;
-  if (!entries.empty() && options.modeling_unit == "bpe") {
-    if (options.bpe_vocab_path.empty()) {
+  if (entries.empty()) {
+    return result;
+  }
+
+  const std::string modeling_unit = JsonString(info.model_config, "modeling_unit");
+  if (modeling_unit == "bpe") {
+    const std::string bpe_vocab = info.File("bpe_vocab");
+    if (bpe_vocab.empty() || !std::filesystem::is_regular_file(bpe_vocab)) {
       return vinput::UnexpectedError("modeling_unit 'bpe' requires model.bpe_vocab");
     }
-    auto vocab_res = vinput::asr::LoadBpeVocabIndex(options.bpe_vocab_path);
+    auto vocab_res = vinput::asr::LoadBpeVocabIndex(bpe_vocab);
     if (!vocab_res) {
       return vinput::UnexpectedError(vocab_res.error());
     }
     for (auto& entry : entries) {
       entry.text = AdaptHotwordTextForBpe(entry.text, *vocab_res, &result.warnings);
     }
+  } else if (!ValidateTransducerHotwordAssets(info, &error)) {
+    return vinput::UnexpectedError(std::move(error));
   }
 
   SerializeTransducerHotwords(entries, &result.hotwords);
   return result;
-}
-
-vinput::Expected<TransducerHotwordsResult> LoadTransducerHotwordsForModel(const ModelInfo& info,
-                                                                          const std::string& path) {
-  return LoadTransducerHotwords(path,
-                                TransducerHotwordOptions{
-                                    .modeling_unit = JsonString(info.model_config, "modeling_unit"),
-                                    .bpe_vocab_path = info.File("bpe_vocab"),
-                                });
 }
 
 bool LoadPromptHotwordsCsv(const std::string& path, std::string* hotwords, std::string* error) {

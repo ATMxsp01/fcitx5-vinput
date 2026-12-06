@@ -10,11 +10,6 @@ struct ModelInfo;
 
 namespace vinput::daemon::asr {
 
-struct TransducerHotwordOptions {
-  std::string_view modeling_unit;
-  std::string bpe_vocab_path;
-};
-
 struct TransducerHotwordsResult {
   std::string hotwords;
   std::vector<std::string> warnings;
@@ -28,14 +23,10 @@ bool IsPromptHotwordFamily(std::string_view family);
 // it is normalized to sherpa-onnx's internal "word :3.5" syntax.
 bool LoadTransducerHotwords(const std::string& path, std::string* hotwords, std::string* error);
 
-// Loads transducer hotwords with explicit modeling_unit/bpe_vocab adaptation.
-// Under modeling_unit="bpe", connected CJK words that cannot be segmented
-// without <unk> are split at ideograph boundaries; any remaining unencodable
-// tokens are returned as non-fatal warnings.
-[[nodiscard]] vinput::Expected<TransducerHotwordsResult>
-LoadTransducerHotwords(const std::string& path, const TransducerHotwordOptions& options);
-
-// Convenience wrapper extracting modeling_unit and bpe_vocab from `info`.
+// Loads transducer hotwords and validates transducer tokenizer assets for `info`
+// in a single pass. Under modeling_unit="bpe", connected CJK words that cannot
+// be segmented without <unk> are split at ideograph boundaries; any remaining
+// unencodable tokens are returned as non-fatal warnings.
 [[nodiscard]] vinput::Expected<TransducerHotwordsResult>
 LoadTransducerHotwordsForModel(const ModelInfo& info, const std::string& path);
 

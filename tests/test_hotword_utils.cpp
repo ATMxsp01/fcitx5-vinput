@@ -441,11 +441,11 @@ void TestBpeHotwordAdaptationAndWarnings() {
                   "\xe2\x96\x81\xe4\xbc\x9a \xe2\x96\x81\xe8\xaf\x9d:5\n") // ▁会 ▁话:5 preserved
                   .has_value());
 
-  const TransducerHotwordOptions opts{
-      .modeling_unit = "bpe",
-      .bpe_vocab_path = vocab_file.string(),
-  };
-  auto adapted_res = LoadTransducerHotwords(hw_file.string(), opts);
+  ModelInfo bpe_info;
+  bpe_info.model_config["modeling_unit"] = "bpe";
+  bpe_info.files["bpe_vocab"] = vocab_file.string();
+
+  auto adapted_res = LoadTransducerHotwordsForModel(bpe_info, hw_file.string());
   TEST_ASSERT(adapted_res.has_value());
   TEST_ASSERT(adapted_res->warnings.empty());
   TEST_ASSERT(adapted_res->hotwords == "\xe4\xbc\x9a \xe8\xaf\x9d :3\n"
@@ -459,11 +459,20 @@ void TestBpeHotwordAdaptationAndWarnings() {
   TEST_ASSERT(vinput::file::AtomicWriteTextFile(
                   oov_file, "\xe4\xbc\x9a\xe8\xaf\x9d\xe9\xbe\x98:3\n") // 会话龘:3
                   .has_value());
-  auto oov_res = LoadTransducerHotwords(oov_file.string(), opts);
+  auto oov_res = LoadTransducerHotwordsForModel(bpe_info, oov_file.string());
   TEST_ASSERT(oov_res.has_value());
   TEST_ASSERT(oov_res->hotwords == "\xe4\xbc\x9a \xe8\xaf\x9d \xe9\xbe\x98 :3\n");
   TEST_ASSERT(oov_res->warnings.size() == 1);
   TEST_ASSERT(oov_res->warnings[0].find("\xe9\xbe\x98") != std::string::npos);
+
+  // NotifyLocalAsrWarnings forwards <unk> warnings to NotificationBridge
+  std::vector<vinput::notify::Notification> delivered;
+  vinput::notify::NotificationBridge bridge(
+      [&delivered](const vinput::notify::Notification& n) { delivered.push_back(n); });
+  NotifyLocalAsrWarnings("", oov_res->warnings, &bridge);
+  TEST_ASSERT(delivered.size() == 1);
+  TEST_ASSERT(delivered[0].level == vinput::notify::NotificationLevel::Warning);
+  TEST_ASSERT(delivered[0].body.find("\xe9\xbe\x98") != std::string::npos);
 
   // Vocab with multi-char Chinese merge leaves connected word intact
   const auto merged_vocab = temp_dir->Path() / "merged_bpe.vocab";
@@ -473,44 +482,28 @@ void TestBpeHotwordAdaptationAndWarnings() {
   const auto simple_hw = temp_dir->Path() / "simple_bpe.txt";
   TEST_ASSERT(
       vinput::file::AtomicWriteTextFile(simple_hw, "\xe4\xbc\x9a\xe8\xaf\x9d:3\n").has_value());
-  auto merged_res = LoadTransducerHotwords(
-      simple_hw.string(),
-      TransducerHotwordOptions{.modeling_unit = "bpe", .bpe_vocab_path = merged_vocab.string()});
+  ModelInfo merged_info;
+  merged_info.model_config["modeling_unit"] = "bpe";
+  merged_info.files["bpe_vocab"] = merged_vocab.string();
+  auto merged_res = LoadTransducerHotwordsForModel(merged_info, simple_hw.string());
   TEST_ASSERT(merged_res.has_value());
   TEST_ASSERT(merged_res->warnings.empty());
   TEST_ASSERT(merged_res->hotwords == "\xe4\xbc\x9a\xe8\xaf\x9d :3\n");
 
   // Non-bpe modeling unit skips BPE adaptation
-  auto non_bpe_res = LoadTransducerHotwords(
-      simple_hw.string(),
-      TransducerHotwordOptions{.modeling_unit = "cjkchar", .bpe_vocab_path = ""});
+  ModelInfo cjkchar_info;
+  cjkchar_info.model_config["modeling_unit"] = "cjkchar";
+  auto non_bpe_res = LoadTransducerHotwordsForModel(cjkchar_info, simple_hw.string());
   TEST_ASSERT(non_bpe_res.has_value());
   TEST_ASSERT(non_bpe_res->warnings.empty());
   TEST_ASSERT(non_bpe_res->hotwords == "\xe4\xbc\x9a\xe8\xaf\x9d :3\n");
 
   // bpe modeling unit without bpe_vocab fails when hotwords exist
-  auto missing_vocab_res = LoadTransducerHotwords(
-      simple_hw.string(), TransducerHotwordOptions{.modeling_unit = "bpe", .bpe_vocab_path = ""});
+  ModelInfo missing_vocab_info;
+  missing_vocab_info.model_config["modeling_unit"] = "bpe";
+  auto missing_vocab_res = LoadTransducerHotwordsForModel(missing_vocab_info, simple_hw.string());
   TEST_ASSERT(!missing_vocab_res.has_value());
   TEST_ASSERT(missing_vocab_res.error().find("requires model.bpe_vocab") != std::string::npos);
-
-  // LoadTransducerHotwordsForModel + NotifyLocalAsrWarnings forwards <unk> warnings
-  ModelInfo bpe_info;
-  bpe_info.model_config["modeling_unit"] = "bpe";
-  bpe_info.files["bpe_vocab"] = vocab_file.string();
-
-  auto model_res = LoadTransducerHotwordsForModel(bpe_info, oov_file.string());
-  TEST_ASSERT(model_res.has_value());
-  TEST_ASSERT(model_res->hotwords == "\xe4\xbc\x9a \xe8\xaf\x9d \xe9\xbe\x98 :3\n");
-  TEST_ASSERT(model_res->warnings.size() == 1);
-
-  std::vector<vinput::notify::Notification> delivered;
-  vinput::notify::NotificationBridge bridge(
-      [&delivered](const vinput::notify::Notification& n) { delivered.push_back(n); });
-  NotifyLocalAsrWarnings("", model_res->warnings, &bridge);
-  TEST_ASSERT(delivered.size() == 1);
-  TEST_ASSERT(delivered[0].level == vinput::notify::NotificationLevel::Warning);
-  TEST_ASSERT(delivered[0].body.find("\xe9\xbe\x98") != std::string::npos);
 }
 
 } // namespace

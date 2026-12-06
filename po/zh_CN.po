@@ -2140,3 +2140,7 @@ msgstr "创建 sherpa-streaming 流失败"
 #: src/daemon/asr/backends/sherpa_streaming_backend.cpp:527
 msgid "failed to create sherpa-streaming recognizer for family '%s'"
 msgstr "为家族 '%s' 创建 sherpa-streaming 识别器失败"
+
+#: src/daemon/asr/hotword_utils.cpp:526
+msgid "Hotword '%s' cannot be fully encoded by BPE vocabulary (unmatched: %s) and will partially map to <unk>"
+msgstr "热词 '%s' 无法被 BPE 词表完整编码（未匹配：%s），将部分退化为 <unk>"

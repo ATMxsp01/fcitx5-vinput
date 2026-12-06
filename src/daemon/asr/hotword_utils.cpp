@@ -7,6 +7,7 @@
 #include <cstdint>
 #include <fast_float/fast_float.h>
 #include <filesystem>
+#include <fmt/printf.h>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -18,6 +19,7 @@
 
 #include "common/asr/bpe_vocab_exporter.h"
 #include "common/asr/model_manager.h"
+#include "common/i18n.h"
 #include "common/utils/file_utils.h"
 #include "common/utils/string_utils.h"
 
@@ -455,22 +457,107 @@ bool ValidateTransducerBpeAsset(const ModelInfo& info, std::string_view modeling
   return true;
 }
 
-} // namespace
-
-bool IsTransducerHotwordFamily(std::string_view family) {
-  return family == "transducer" || family == "nemo_transducer";
+bool IsIdeographCodepoint(char32_t cp) noexcept {
+  return unicode::is_unified_ideograph(cp) || unicode::is_ideographic(cp);
 }
 
-bool IsPromptHotwordFamily(std::string_view family) {
-  return family == "funasr_nano" || family == "qwen3_asr";
+std::vector<std::string_view> SplitWhitespaceTokens(std::string_view text) {
+  std::vector<std::string_view> tokens;
+  std::size_t i = 0;
+  while (i < text.size()) {
+    while (i < text.size() && IsHotwordWhitespace(text[i])) {
+      ++i;
+    }
+    if (i >= text.size()) {
+      break;
+    }
+    const std::size_t start = i;
+    while (i < text.size() && !IsHotwordWhitespace(text[i])) {
+      ++i;
+    }
+    tokens.push_back(text.substr(start, i - start));
+  }
+  return tokens;
 }
 
-bool LoadTransducerHotwords(const std::string& path, std::string* hotwords, std::string* error) {
-  std::vector<HotwordEntry> entries;
-  if (!LoadHotwordEntries(path, &entries, error)) {
-    return false;
+std::vector<std::string_view> SplitWordAtIdeographs(std::string_view word) {
+  std::vector<std::string_view> parts;
+  std::size_t offset = 0;
+  std::size_t ascii_start = 0;
+  bool in_ascii_run = false;
+
+  while (offset < word.size()) {
+    std::size_t bytes = 0;
+    char32_t cp = 0;
+    if (!unicode::utf8::decode_codepoint(word.data() + offset, word.size() - offset, bytes, cp) ||
+        bytes == 0) {
+      parts.push_back(word);
+      return parts;
+    }
+    if (IsIdeographCodepoint(cp)) {
+      if (in_ascii_run) {
+        parts.push_back(word.substr(ascii_start, offset - ascii_start));
+        in_ascii_run = false;
+      }
+      parts.push_back(word.substr(offset, bytes));
+    } else if (!in_ascii_run) {
+      ascii_start = offset;
+      in_ascii_run = true;
+    }
+    offset += bytes;
+  }
+  if (in_ascii_run) {
+    parts.push_back(word.substr(ascii_start, word.size() - ascii_start));
+  }
+  return parts;
+}
+
+void AdaptBpeWord(std::string_view word, const vinput::asr::BpeVocabIndex& vocab,
+                  std::vector<std::string_view>& out, std::vector<std::string_view>& unencodable) {
+  if (vocab.CanSegmentWord(word)) {
+    out.push_back(word);
+    return;
+  }
+  for (const std::string_view part : SplitWordAtIdeographs(word)) {
+    out.push_back(part);
+    if (!vocab.CanSegmentWord(part)) {
+      unencodable.push_back(part);
+    }
+  }
+}
+
+std::string AdaptHotwordTextForBpe(std::string_view text, const vinput::asr::BpeVocabIndex& vocab,
+                                   std::vector<std::string>* warnings) {
+  static constexpr std::string_view kPretokenizedPrefix = "\xe2\x96\x81";
+  if (text.starts_with(kPretokenizedPrefix)) {
+    return std::string(text);
   }
 
+  const auto words = SplitWhitespaceTokens(text);
+  if (words.empty()) {
+    return {};
+  }
+
+  std::vector<std::string_view> adapted;
+  std::vector<std::string_view> unencodable;
+  adapted.reserve(words.size());
+  for (const std::string_view word : words) {
+    AdaptBpeWord(word, vocab, adapted, unencodable);
+  }
+
+  if (!unencodable.empty() && warnings != nullptr) {
+    const std::string original(text);
+    const std::string unmatched = vinput::str::Join(unencodable, " ");
+    warnings->push_back(fmt::sprintf(
+        _("Hotword '%s' cannot be fully encoded by BPE vocabulary (unmatched: %s) and will "
+          "partially map to <unk>"),
+        original.c_str(), unmatched.c_str()));
+  }
+
+  return vinput::str::Join(adapted, " ");
+}
+
+void SerializeTransducerHotwords(const std::vector<HotwordEntry>& entries, std::string* hotwords) {
   size_t total_size = 0;
   for (const auto& entry : entries) {
     total_size += entry.text.size() + 1;
@@ -489,6 +576,47 @@ bool LoadTransducerHotwords(const std::string& path, std::string* hotwords, std:
     }
     hotwords->push_back('\n');
   }
+}
+
+} // namespace
+
+bool IsTransducerHotwordFamily(std::string_view family) {
+  return family == "transducer" || family == "nemo_transducer";
+}
+
+bool IsPromptHotwordFamily(std::string_view family) {
+  return family == "funasr_nano" || family == "qwen3_asr";
+}
+
+bool LoadTransducerHotwords(const std::string& path, std::string* hotwords, std::string* error) {
+  return LoadTransducerHotwords(path, TransducerHotwordOptions{}, hotwords, error);
+}
+
+bool LoadTransducerHotwords(const std::string& path, const TransducerHotwordOptions& options,
+                            std::string* hotwords, std::string* error) {
+  if (options.warnings != nullptr) {
+    options.warnings->clear();
+  }
+
+  std::vector<HotwordEntry> entries;
+  if (!LoadHotwordEntries(path, &entries, error)) {
+    return false;
+  }
+
+  if (!entries.empty() && options.modeling_unit == "bpe") {
+    if (options.bpe_vocab_path.empty()) {
+      return SetError(error, "modeling_unit 'bpe' requires model.bpe_vocab");
+    }
+    auto vocab_res = vinput::asr::LoadBpeVocabIndex(options.bpe_vocab_path);
+    if (!vocab_res) {
+      return SetError(error, vocab_res.error());
+    }
+    for (auto& entry : entries) {
+      entry.text = AdaptHotwordTextForBpe(entry.text, *vocab_res, options.warnings);
+    }
+  }
+
+  SerializeTransducerHotwords(entries, hotwords);
   return true;
 }
 

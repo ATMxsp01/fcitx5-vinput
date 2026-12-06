@@ -407,6 +407,99 @@ void TestValidateTransducerHotwordAssets() {
   TEST_ASSERT(error.empty());
 }
 
+void TestBpeHotwordAdaptationAndWarnings() {
+  using namespace vinput::daemon::asr;
+
+  auto temp_dir = vinput::file::ScopedTempDir::Create();
+  TEST_ASSERT(temp_dir != nullptr);
+
+  // X-ASR-style BPE vocab: single Chinese characters only appear with leading ▁.
+  const auto vocab_file = temp_dir->Path() / "xasr_bpe.vocab";
+  TEST_ASSERT(vinput::file::AtomicWriteTextFile(vocab_file,
+                                                "<unk>\t0\n"
+                                                "\xe2\x96\x81\xe4\xbc\x9a\t-4.0\n" // ▁会
+                                                "\xe2\x96\x81\xe8\xaf\x9d\t-4.1\n" // ▁话
+                                                "\xe2\x96\x81\xe8\xaf\xad\t-4.2\n" // ▁语
+                                                "\xe2\x96\x81\xe9\x9f\xb3\t-4.3\n" // ▁音
+                                                "\xe2\x96\x81\xe8\xaf\x86\t-4.4\n" // ▁识
+                                                "\xe2\x96\x81\xe5\x88\xab\t-4.5\n" // ▁别
+                                                "\xe2\x96\x81\xe4\xbb\xa3\t-4.6\n" // ▁代
+                                                "\xe2\x96\x81\xe7\xa0\x81\t-4.7\n" // ▁码
+                                                "\xe2\x96\x81"
+                                                "Cl\t-3.0\n"
+                                                "aude\t-3.1\n")
+                  .has_value());
+
+  const auto hw_file = temp_dir->Path() / "bpe_hotwords.txt";
+  TEST_ASSERT(vinput::file::AtomicWriteTextFile(
+                  hw_file,
+                  "\xe4\xbc\x9a\xe8\xaf\x9d:3\n"       // 会话:3 -> 会 话 :3
+                  "\xe4\xbc\x9a \xe8\xaf\x9d:2.5\n"    // 会 话:2.5 -> 会 话 :2.5
+                  "Claude\xe4\xbb\xa3\xe7\xa0\x81:4\n" // Claude代码:4 -> Claude 代 码 :4
+                  "\xe8\xaf\xad\xe9\x9f\xb3\xe8\xaf\x86\xe5\x88\xab\n" // 语音识别 -> 语 音 识 别
+                  "\xe2\x96\x81\xe4\xbc\x9a \xe2\x96\x81\xe8\xaf\x9d:5\n") // ▁会 ▁话:5 preserved
+                  .has_value());
+
+  std::string hotwords;
+  std::string error;
+  std::vector<std::string> warnings;
+  const TransducerHotwordOptions opts{
+      .modeling_unit = "bpe",
+      .bpe_vocab_path = vocab_file.string(),
+      .warnings = &warnings,
+  };
+  TEST_ASSERT(LoadTransducerHotwords(hw_file.string(), opts, &hotwords, &error));
+  TEST_ASSERT(error.empty());
+  TEST_ASSERT(warnings.empty());
+  TEST_ASSERT(hotwords == "\xe4\xbc\x9a \xe8\xaf\x9d :3\n"
+                          "\xe4\xbc\x9a \xe8\xaf\x9d :2.5\n"
+                          "Claude \xe4\xbb\xa3 \xe7\xa0\x81 :4\n"
+                          "\xe8\xaf\xad \xe9\x9f\xb3 \xe8\xaf\x86 \xe5\x88\xab\n"
+                          "\xe2\x96\x81\xe4\xbc\x9a \xe2\x96\x81\xe8\xaf\x9d :5\n");
+
+  // Unmatched token emits a non-fatal warning
+  const auto oov_file = temp_dir->Path() / "oov_hotwords.txt";
+  TEST_ASSERT(vinput::file::AtomicWriteTextFile(
+                  oov_file, "\xe4\xbc\x9a\xe8\xaf\x9d\xe9\xbe\x98:3\n") // 会话龘:3
+                  .has_value());
+  TEST_ASSERT(LoadTransducerHotwords(oov_file.string(), opts, &hotwords, &error));
+  TEST_ASSERT(hotwords == "\xe4\xbc\x9a \xe8\xaf\x9d \xe9\xbe\x98 :3\n");
+  TEST_ASSERT(warnings.size() == 1);
+  TEST_ASSERT(warnings[0].find("\xe9\xbe\x98") != std::string::npos);
+
+  // Vocab with multi-char Chinese merge leaves connected word intact
+  const auto merged_vocab = temp_dir->Path() / "merged_bpe.vocab";
+  TEST_ASSERT(vinput::file::AtomicWriteTextFile(
+                  merged_vocab, "<unk>\t0\n\xe2\x96\x81\xe4\xbc\x9a\xe8\xaf\x9d\t-3.0\n")
+                  .has_value());
+  const auto simple_hw = temp_dir->Path() / "simple_bpe.txt";
+  TEST_ASSERT(
+      vinput::file::AtomicWriteTextFile(simple_hw, "\xe4\xbc\x9a\xe8\xaf\x9d:3\n").has_value());
+  TEST_ASSERT(LoadTransducerHotwords(
+      simple_hw.string(),
+      TransducerHotwordOptions{
+          .modeling_unit = "bpe", .bpe_vocab_path = merged_vocab.string(), .warnings = &warnings},
+      &hotwords, &error));
+  TEST_ASSERT(warnings.empty());
+  TEST_ASSERT(hotwords == "\xe4\xbc\x9a\xe8\xaf\x9d :3\n");
+
+  // Non-bpe modeling unit skips BPE adaptation
+  TEST_ASSERT(LoadTransducerHotwords(simple_hw.string(),
+                                     TransducerHotwordOptions{.modeling_unit = "cjkchar",
+                                                              .bpe_vocab_path = "",
+                                                              .warnings = &warnings},
+                                     &hotwords, &error));
+  TEST_ASSERT(warnings.empty());
+  TEST_ASSERT(hotwords == "\xe4\xbc\x9a\xe8\xaf\x9d :3\n");
+
+  // bpe modeling unit without bpe_vocab fails when hotwords exist
+  TEST_ASSERT(!LoadTransducerHotwords(
+      simple_hw.string(),
+      TransducerHotwordOptions{.modeling_unit = "bpe", .bpe_vocab_path = "", .warnings = &warnings},
+      &hotwords, &error));
+  TEST_ASSERT(error.find("requires model.bpe_vocab") != std::string::npos);
+}
+
 } // namespace
 
 int main() {
@@ -418,6 +511,7 @@ int main() {
   TestUtf8Validation();
   TestFileSizeLimit();
   TestValidateTransducerHotwordAssets();
+  TestBpeHotwordAdaptationAndWarnings();
 
   std::printf("All test_hotword_utils tests passed!\n");
   return 0;

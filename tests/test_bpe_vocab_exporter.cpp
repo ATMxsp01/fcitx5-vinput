@@ -303,6 +303,68 @@ void TestExportSentencePieceVocabularyEndToEnd() {
   fs::remove_all(tmp_dir);
 }
 
+void TestLoadBpeVocabIndexAndSegmentation() {
+  const auto tmp_dir = fs::temp_directory_path() / "vinput_test_bpe_index";
+  fs::create_directories(tmp_dir);
+
+  // X-ASR-like vocab: CJK single characters exist only with leading ▁, English uses subwords.
+  const auto xasr_vocab = tmp_dir / "xasr.vocab";
+  {
+    std::ofstream ofs(xasr_vocab);
+    ofs << "<unk>\t0\n";
+    ofs << "<s>\t0\n";
+    ofs << "</s>\t0\n";
+    ofs << "\xe2\x96\x81\xe4\xbc\x9a\t-5.0\n"; // ▁会
+    ofs << "\xe2\x96\x81\xe8\xaf\x9d\t-5.5\n"; // ▁话
+    ofs << "\xe2\x96\x81"
+        << "Cl\t-4.0\n";
+    ofs << "aude\t-3.5\n";
+    ofs << "\xe2\x96\x81hello\t-2.0\n";
+  }
+
+  auto index_res = vinput::asr::LoadBpeVocabIndex(xasr_vocab);
+  TEST_ASSERT(index_res.has_value());
+  TEST_ASSERT(!index_res->has_byte_fallback);
+  TEST_ASSERT(index_res->CanSegmentWord(""));
+  TEST_ASSERT(index_res->CanSegmentWord("会"));
+  TEST_ASSERT(index_res->CanSegmentWord("话"));
+  TEST_ASSERT(!index_res->CanSegmentWord("会话"));
+  TEST_ASSERT(index_res->CanSegmentWord("Claude"));
+  TEST_ASSERT(index_res->CanSegmentWord("hello"));
+  TEST_ASSERT(!index_res->CanSegmentWord("Claude会话"));
+  TEST_ASSERT(!index_res->CanSegmentWord("生僻字"));
+  // Control pieces must not count as valid word segments
+  TEST_ASSERT(!index_res->CanSegmentWord("<unk>"));
+
+  // Multi-char CJK merge in vocab should segment without splitting
+  const auto merged_vocab = tmp_dir / "merged.vocab";
+  {
+    std::ofstream ofs(merged_vocab);
+    ofs << "<unk>\t0\n";
+    ofs << "\xe2\x96\x81\xe4\xbc\x9a\xe8\xaf\x9d\t-4.0\n"; // ▁会话
+  }
+  auto merged_res = vinput::asr::LoadBpeVocabIndex(merged_vocab);
+  TEST_ASSERT(merged_res.has_value());
+  TEST_ASSERT(merged_res->CanSegmentWord("会话"));
+
+  // Byte fallback vocab (<0x00>) avoids <unk> for arbitrary words
+  const auto byte_vocab = tmp_dir / "byte.vocab";
+  {
+    std::ofstream ofs(byte_vocab);
+    ofs << "<unk>\t0\n";
+    ofs << "<0x00>\t-10.0\n";
+  }
+  auto byte_res = vinput::asr::LoadBpeVocabIndex(byte_vocab);
+  TEST_ASSERT(byte_res.has_value());
+  TEST_ASSERT(byte_res->has_byte_fallback);
+  TEST_ASSERT(byte_res->CanSegmentWord("任意生僻词"));
+
+  // Missing file fails cleanly
+  TEST_ASSERT(!vinput::asr::LoadBpeVocabIndex(tmp_dir / "missing.vocab").has_value());
+
+  fs::remove_all(tmp_dir);
+}
+
 } // namespace
 
 int main() {
@@ -310,5 +372,6 @@ int main() {
   TestParseSentencePieceMalformed();
   TestValidateBpeVocabulary();
   TestExportSentencePieceVocabularyEndToEnd();
+  TestLoadBpeVocabIndexAndSegmentation();
   return 0;
 }

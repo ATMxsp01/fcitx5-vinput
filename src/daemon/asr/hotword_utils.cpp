@@ -20,6 +20,9 @@
 #include "common/asr/bpe_vocab_exporter.h"
 #include "common/asr/model_manager.h"
 #include "common/i18n.h"
+#include "common/notify/notification_bridge.h"
+#include "common/registry/registry_i18n.h"
+#include "common/utils/debug_log.h"
 #include "common/utils/file_utils.h"
 #include "common/utils/string_utils.h"
 
@@ -617,6 +620,35 @@ bool LoadTransducerHotwords(const std::string& path, const TransducerHotwordOpti
   }
 
   SerializeTransducerHotwords(entries, hotwords);
+  return true;
+}
+
+bool LoadTransducerHotwordsForModel(const ModelInfo& info, const std::string& path,
+                                    std::string_view source_id,
+                                    vinput::notify::NotificationBridge* notification_bridge,
+                                    std::string* hotwords, std::string* error) {
+  const std::string modeling_unit = JsonString(info.model_config, "modeling_unit");
+  const std::string bpe_vocab = info.File("bpe_vocab");
+  std::vector<std::string> warnings;
+
+  if (!LoadTransducerHotwords(path,
+                              TransducerHotwordOptions{.modeling_unit = modeling_unit,
+                                                       .bpe_vocab_path = bpe_vocab,
+                                                       .warnings = &warnings},
+                              hotwords, error)) {
+    return false;
+  }
+
+  if (!warnings.empty()) {
+    const std::string title =
+        source_id.empty() ? std::string{} : vinput::registry::LoadCachedTitle(source_id);
+    for (const std::string& warning : warnings) {
+      VLOG_WARN("{}", warning);
+      if (notification_bridge != nullptr) {
+        notification_bridge->DeliverLine(source_id, warning, title);
+      }
+    }
+  }
   return true;
 }
 

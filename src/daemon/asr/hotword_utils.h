@@ -5,6 +5,9 @@
 #include <vector>
 
 struct ModelInfo;
+namespace vinput::notify {
+class NotificationBridge;
+} // namespace vinput::notify
 
 namespace vinput::daemon::asr {
 
@@ -27,6 +30,13 @@ bool LoadTransducerHotwords(const std::string& path, std::string* hotwords, std:
 // non-fatal warnings when tokens still cannot be encoded without <unk>.
 bool LoadTransducerHotwords(const std::string& path, const TransducerHotwordOptions& options,
                             std::string* hotwords, std::string* error);
+
+// Loads transducer hotwords using `info`'s modeling_unit and bpe_vocab, forwarding
+// any non-fatal BPE encoding warnings to logs and `notification_bridge`.
+bool LoadTransducerHotwordsForModel(const ModelInfo& info, const std::string& path,
+                                    std::string_view source_id,
+                                    vinput::notify::NotificationBridge* notification_bridge,
+                                    std::string* hotwords, std::string* error);
 
 // Loads one entry per line and serializes it as the comma-separated format used
 // by FunASR Nano and Qwen3-ASR. A trailing per-entry score ("word:3.5") is

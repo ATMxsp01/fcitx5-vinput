@@ -35,10 +35,12 @@ bool IsStreamingCommandProvider(const CommandAsrProvider& provider) {
 }
 
 std::unique_ptr<AsrBackend>
-CreateLocalBackend(const CoreConfig& config, const LocalAsrProvider& provider, std::string* error) {
+CreateLocalBackend(const CoreConfig& config, const LocalAsrProvider& provider, std::string* error,
+                   vinput::notify::NotificationBridge* notification_bridge) {
 #if !VINPUT_ENABLE_LOCAL_ASR
   (void)config;
   (void)provider;
+  (void)notification_bridge;
   if (error != nullptr) {
     *error = _("Local ASR support is disabled in this Lite build.");
   }
@@ -55,11 +57,13 @@ CreateLocalBackend(const CoreConfig& config, const LocalAsrProvider& provider, s
   const std::string backend_id =
       context_result->info.backend.empty() ? "sherpa-offline" : context_result->info.backend;
   if (backend_id == "sherpa-offline") {
-    return CreateSherpaOfflineBackend(config, provider, std::move(*context_result), error);
+    return CreateSherpaOfflineBackend(config, provider, std::move(*context_result), error,
+                                      notification_bridge);
   }
 
   if (backend_id == "sherpa-streaming") {
-    return CreateSherpaStreamingBackend(provider, std::move(*context_result), error);
+    return CreateSherpaStreamingBackend(provider, std::move(*context_result), error,
+                                        notification_bridge);
   }
 
   if (error != nullptr) {
@@ -85,7 +89,7 @@ std::unique_ptr<AsrBackend> CreateBackend(const CoreConfig& config, std::string*
   }
 
   if (const auto* local = std::get_if<LocalAsrProvider>(provider)) {
-    return CreateLocalBackend(config, *local, error);
+    return CreateLocalBackend(config, *local, error, notification_bridge);
   }
   if (const auto* command = std::get_if<CommandAsrProvider>(provider)) {
     if (IsStreamingCommandProvider(*command)) {

@@ -8,6 +8,7 @@
 #include <string_view>
 
 #include "common/asr/model_manager.h"
+#include "common/notify/notification_bridge.h"
 #include "common/utils/file_utils.h"
 
 #include "daemon/asr/hotword_utils.h"
@@ -498,6 +499,23 @@ void TestBpeHotwordAdaptationAndWarnings() {
       TransducerHotwordOptions{.modeling_unit = "bpe", .bpe_vocab_path = "", .warnings = &warnings},
       &hotwords, &error));
   TEST_ASSERT(error.find("requires model.bpe_vocab") != std::string::npos);
+
+  // LoadTransducerHotwordsForModel forwards <unk> warnings to NotificationBridge
+  ModelInfo bpe_info;
+  bpe_info.model_config["modeling_unit"] = "bpe";
+  bpe_info.files["bpe_vocab"] = vocab_file.string();
+
+  std::vector<vinput::notify::Notification> delivered;
+  vinput::notify::NotificationBridge bridge(
+      [&delivered](const vinput::notify::Notification& n) { delivered.push_back(n); });
+  error.clear();
+  TEST_ASSERT(
+      LoadTransducerHotwordsForModel(bpe_info, oov_file.string(), "", &bridge, &hotwords, &error));
+  TEST_ASSERT(error.empty());
+  TEST_ASSERT(hotwords == "\xe4\xbc\x9a \xe8\xaf\x9d \xe9\xbe\x98 :3\n");
+  TEST_ASSERT(delivered.size() == 1);
+  TEST_ASSERT(delivered[0].level == vinput::notify::NotificationLevel::Warning);
+  TEST_ASSERT(delivered[0].body.find("\xe9\xbe\x98") != std::string::npos);
 }
 
 } // namespace

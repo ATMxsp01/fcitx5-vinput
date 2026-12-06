@@ -362,6 +362,8 @@ void ConfigureCommonSettings(const ModelInfo& info, const AsrConfig& asr_config,
 }
 
 bool ResolveHotwordsBuffer(const ModelInfo& info, const AsrConfig& asr_config,
+                           std::string_view provider_id,
+                           vinput::notify::NotificationBridge* notification_bridge,
                            StreamingRecognizerConfigContext& ctx, std::string* error) {
   const bool provider_hotwords_configured =
       info.supports_hotwords && !asr_config.hotwords_file.empty();
@@ -382,8 +384,9 @@ bool ResolveHotwordsBuffer(const ModelInfo& info, const AsrConfig& asr_config,
       !asr_config.hotwords_file.empty() ? asr_config.hotwords_file : ctx.f_hotwords_file;
   bool hotwords_active = false;
   if (!ctx.selected_hotwords_file.empty()) {
-    if (!LoadTransducerHotwords(ctx.selected_hotwords_file, &ctx.normalized_transducer_hotwords,
-                                error)) {
+    if (!LoadTransducerHotwordsForModel(info, ctx.selected_hotwords_file, provider_id,
+                                        notification_bridge, &ctx.normalized_transducer_hotwords,
+                                        error)) {
       return false;
     }
     hotwords_active = !ctx.normalized_transducer_hotwords.empty();
@@ -414,9 +417,11 @@ void ApplyHotwordsConfig(const StreamingRecognizerConfigContext& ctx,
 }
 
 bool ConfigureHotwords(const ModelInfo& info, const AsrConfig& asr_config,
+                       std::string_view provider_id,
+                       vinput::notify::NotificationBridge* notification_bridge,
                        StreamingRecognizerConfigContext& ctx,
                        SherpaOnnxOnlineRecognizerConfig& config, std::string* error) {
-  if (!ResolveHotwordsBuffer(info, asr_config, ctx, error)) {
+  if (!ResolveHotwordsBuffer(info, asr_config, provider_id, notification_bridge, ctx, error)) {
     return false;
   }
   ApplyHotwordsConfig(ctx, config);
@@ -456,9 +461,10 @@ bool ConfigureModelFamily(const ModelInfo& info, const StreamingRecognizerConfig
 
 class SherpaStreamingBackend : public AsrBackend {
 public:
-  SherpaStreamingBackend(ModelInfo model_info, AsrConfig asr_config, std::string provider_id)
+  SherpaStreamingBackend(ModelInfo model_info, AsrConfig asr_config, std::string provider_id,
+                         vinput::notify::NotificationBridge* notification_bridge)
       : model_info_(std::move(model_info)), asr_config_(std::move(asr_config)),
-        provider_id_(std::move(provider_id)) {}
+        provider_id_(std::move(provider_id)), notification_bridge_(notification_bridge) {}
 
   SherpaStreamingBackend(const SherpaStreamingBackend&) = delete;
   SherpaStreamingBackend& operator=(const SherpaStreamingBackend&) = delete;
@@ -524,7 +530,8 @@ private:
     SherpaOnnxOnlineRecognizerConfig config = {};
     ConfigureCommonSettings(model_info_, asr_config_, ctx, config);
 
-    if (!ConfigureHotwords(model_info_, asr_config_, ctx, config, error)) {
+    if (!ConfigureHotwords(model_info_, asr_config_, provider_id_, notification_bridge_, ctx,
+                           config, error)) {
       return false;
     }
 
@@ -579,15 +586,17 @@ private:
   ModelInfo model_info_;
   AsrConfig asr_config_;
   std::string provider_id_;
+  vinput::notify::NotificationBridge* notification_bridge_ = nullptr;
   std::mutex recognizer_mutex_;
   std::optional<sherpa::OnlineRecognizer> recognizer_;
 };
 
 } // namespace
 
-std::unique_ptr<AsrBackend> CreateSherpaStreamingBackend(const LocalAsrProvider& provider,
-                                                         LocalAsrModelContext context,
-                                                         std::string* error) {
+std::unique_ptr<AsrBackend>
+CreateSherpaStreamingBackend(const LocalAsrProvider& provider, LocalAsrModelContext context,
+                             std::string* error,
+                             vinput::notify::NotificationBridge* notification_bridge) {
   context.asr_config.vad_enabled = false;
   context.asr_config.vad_model_path.clear();
 
@@ -595,7 +604,7 @@ std::unique_ptr<AsrBackend> CreateSherpaStreamingBackend(const LocalAsrProvider&
     error->clear();
   }
   return std::make_unique<SherpaStreamingBackend>(context.info, std::move(context.asr_config),
-                                                  provider.id);
+                                                  provider.id, notification_bridge);
 }
 
 } // namespace vinput::daemon::asr

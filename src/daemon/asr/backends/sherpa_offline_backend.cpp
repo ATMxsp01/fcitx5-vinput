@@ -176,7 +176,8 @@ void ConfigureCommonSettings(const ModelInfo& info, const AsrConfig& asr_config,
 }
 
 bool ConfigureTransducerHotwords(const ModelInfo& info, std::string_view configured_hotwords,
-                                 std::string_view fallback_hotwords,
+                                 std::string_view fallback_hotwords, std::string_view provider_id,
+                                 vinput::notify::NotificationBridge* notification_bridge,
                                  SherpaOnnxOfflineRecognizerConfig& config,
                                  std::string* normalized_hotwords, std::string* error) {
   if (!info.supports_hotwords || !IsTransducerHotwordFamily(info.family)) {
@@ -187,7 +188,8 @@ bool ConfigureTransducerHotwords(const ModelInfo& info, std::string_view configu
   if (selected.empty()) {
     return true;
   }
-  if (!LoadTransducerHotwords(std::string(selected), normalized_hotwords, error)) {
+  if (!LoadTransducerHotwordsForModel(info, std::string(selected), provider_id, notification_bridge,
+                                      normalized_hotwords, error)) {
     return false;
   }
   if (normalized_hotwords->empty()) {
@@ -201,6 +203,8 @@ bool ConfigureTransducerHotwords(const ModelInfo& info, std::string_view configu
 }
 
 bool ConfigureHotwordSettings(const ModelInfo& info, const AsrConfig& asr_config,
+                              std::string_view provider_id,
+                              vinput::notify::NotificationBridge* notification_bridge,
                               RecognizerConfigContext& ctx,
                               SherpaOnnxOfflineRecognizerConfig& config, std::string* error) {
   const bool provider_hotwords_configured =
@@ -218,7 +222,8 @@ bool ConfigureHotwordSettings(const ModelInfo& info, const AsrConfig& asr_config
     return false;
   }
 
-  return ConfigureTransducerHotwords(info, asr_config.hotwords_file, ctx.f_hotwords_file, config,
+  return ConfigureTransducerHotwords(info, asr_config.hotwords_file, ctx.f_hotwords_file,
+                                     provider_id, notification_bridge, config,
                                      &ctx.normalized_transducer_hotwords, error);
 }
 
@@ -475,14 +480,16 @@ CreateRecognizerInstance(const ModelInfo& info, const AsrConfig& asr_config,
   return recognizer;
 }
 
-std::optional<sherpa::OfflineRecognizer>
-CreateOfflineRecognizer(const ModelInfo& info, const AsrConfig& asr_config, std::string* error) {
+std::optional<sherpa::OfflineRecognizer> CreateOfflineRecognizer(
+    const ModelInfo& info, const AsrConfig& asr_config, std::string_view provider_id,
+    vinput::notify::NotificationBridge* notification_bridge, std::string* error) {
   RecognizerConfigContext ctx;
   SherpaOnnxOfflineRecognizerConfig config = {};
 
   ResolveAssetPaths(info, ctx);
   ConfigureCommonSettings(info, asr_config, ctx, config);
-  if (!ConfigureHotwordSettings(info, asr_config, ctx, config, error)) {
+  if (!ConfigureHotwordSettings(info, asr_config, provider_id, notification_bridge, ctx, config,
+                                error)) {
     return std::nullopt;
   }
   if (!ConfigureModelFamily(info, asr_config, ctx, config, error)) {
@@ -690,9 +697,10 @@ private:
 // ---------------------------------------------------------------------------
 class SherpaOfflineBackend : public AsrBackend {
 public:
-  SherpaOfflineBackend(ModelInfo model_info, AsrConfig asr_config, std::string provider_id)
+  SherpaOfflineBackend(ModelInfo model_info, AsrConfig asr_config, std::string provider_id,
+                       vinput::notify::NotificationBridge* notification_bridge)
       : model_info_(std::move(model_info)), asr_config_(std::move(asr_config)),
-        provider_id_(std::move(provider_id)) {}
+        provider_id_(std::move(provider_id)), notification_bridge_(notification_bridge) {}
 
   SherpaOfflineBackend(const SherpaOfflineBackend&) = delete;
   SherpaOfflineBackend& operator=(const SherpaOfflineBackend&) = delete;
@@ -742,7 +750,8 @@ private:
       return true;
     }
 
-    auto recognizer = CreateOfflineRecognizer(model_info_, asr_config_, error);
+    auto recognizer = CreateOfflineRecognizer(model_info_, asr_config_, provider_id_,
+                                              notification_bridge_, error);
     if (!recognizer.has_value() || !recognizer->Valid()) {
       return false;
     }
@@ -775,6 +784,7 @@ private:
   ModelInfo model_info_;
   AsrConfig asr_config_;
   std::string provider_id_;
+  vinput::notify::NotificationBridge* notification_bridge_ = nullptr;
   std::mutex mutex_;
   std::shared_ptr<SharedOfflineContext> context_;
 };
@@ -784,10 +794,10 @@ private:
 // ---------------------------------------------------------------------------
 // Factory
 // ---------------------------------------------------------------------------
-std::unique_ptr<AsrBackend> CreateSherpaOfflineBackend(const CoreConfig& config,
-                                                       const LocalAsrProvider& provider,
-                                                       LocalAsrModelContext context,
-                                                       std::string* error) {
+std::unique_ptr<AsrBackend>
+CreateSherpaOfflineBackend(const CoreConfig& config, const LocalAsrProvider& provider,
+                           LocalAsrModelContext context, std::string* error,
+                           vinput::notify::NotificationBridge* notification_bridge) {
   context.asr_config.vad_enabled = config.asr.vad.enabled;
   context.asr_config.vad_model_path = VINPUT_VAD_MODEL_PATH;
   context.asr_config.vad_threshold = static_cast<float>(config.asr.vad.threshold);
@@ -800,7 +810,7 @@ std::unique_ptr<AsrBackend> CreateSherpaOfflineBackend(const CoreConfig& config,
     error->clear();
   }
   return std::make_unique<SherpaOfflineBackend>(context.info, std::move(context.asr_config),
-                                                provider.id);
+                                                provider.id, notification_bridge);
 }
 
 } // namespace vinput::daemon::asr
